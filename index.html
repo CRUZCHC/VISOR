@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Visor GPKG</title>
+<meta name="claude:search" content="Visor de mapas para abrir archivos GeoPackage (.gpkg) en el móvil. Se elige el archivo, se dibujan sus capas sobre un mapa, se toca un elemento para ver sus atributos y se puede buscar, colorear por campo, medir y ver la posición GPS. Parecido a QField o QGIS en modo lectura.">
+<meta name="theme-color" content="#0B6E8F">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Visor GPKG">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<style>
+/* Diseño: mapa a pantalla completa, barra de herramientas inferior para el pulgar, panel que sube sobre la barra */
+:root{
+  --bg:#F2F4F5; --surface:#FFFFFF; --ink:#15202B; --muted:#5B6B79; --line:#D5DCE1;
+  --accent:#0B6E8F; --accent-ink:#FFFFFF; --mapbg:#E6EAEC; --shadow:0 2px 10px rgba(15,30,45,.18);
+  --font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0F1519; --surface:#182026; --ink:#E8EEF2; --muted:#93A4B1; --line:#2A3640;
+  --accent:#4DB6D6; --accent-ink:#06222B; --mapbg:#1B242A; --shadow:0 2px 12px rgba(0,0,0,.5); color-scheme:dark;}}
+:root[data-theme="dark"]{
+  --bg:#0F1519; --surface:#182026; --ink:#E8EEF2; --muted:#93A4B1; --line:#2A3640;
+  --accent:#4DB6D6; --accent-ink:#06222B; --mapbg:#1B242A; --shadow:0 2px 12px rgba(0,0,0,.5); color-scheme:dark;}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--font);overflow:hidden;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
+#map{position:absolute;top:0;right:0;bottom:0;left:0;z-index:0}
+button,input,select{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<div id="map" aria-label="Mapa"></div>
+
+<style>
+#top{position:absolute;z-index:1100;top:0;left:0;right:0;display:flex;align-items:center;gap:8px;
+  padding:calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 10px) 0 calc(env(safe-area-inset-left) + 10px);pointer-events:none}
+#top>*{pointer-events:auto}
+#fileinfo{flex:1;min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:6px 10px;min-height:32px;display:flex;flex-direction:column;justify-content:center}
+#fileinfo b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#fileinfo small{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btn{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+.btn.small{min-height:36px;padding:0 10px;box-shadow:none}
+.btn:focus-visible,.tab:focus-visible,.icon-btn:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+</style>
+<header id="top">
+  <div id="fileinfo"><b id="fi-title">Visor GPKG</b><small id="fi-sub"></small></div>
+  <button class="btn primary" id="openBtn" type="button">
+    <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>Abrir GPKG
+  </button>
+  <input type="file" id="file" multiple hidden>
+</header>
+
+<style>
+#tabs{position:absolute;z-index:1100;left:0;right:0;bottom:0;display:flex;background:var(--surface);border-top:1px solid var(--line);
+  padding:4px calc(env(safe-area-inset-right) + 4px) calc(env(safe-area-inset-bottom) + 4px) calc(env(safe-area-inset-left) + 4px)}
+.tab{flex:1;min-height:52px;border:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11.5px;color:var(--muted);cursor:pointer;border-radius:10px}
+.tab svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tab[aria-pressed="true"]{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}
+</style>
+<nav id="tabs" aria-label="Herramientas">
+  <button class="tab" type="button" data-mode="layers" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></svg>Capas</button>
+  <button class="tab" type="button" data-mode="search" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 5 5"/></svg>Buscar</button>
+  <button class="tab" type="button" data-mode="measure" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 17 17 3l4 4L7 21z"/><path d="m7 13 2 2m1-5 2 2m1-5 2 2"/></svg>Medir</button>
+  <button class="tab" type="button" data-mode="basemap" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z"/><path d="M9 4v14m6-12v14"/></svg>Fondo</button>
+  <button class="tab" type="button" data-mode="gps" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></svg>GPS</button>
+</nav>
+
+<style>
+#sheet{position:absolute;z-index:1090;left:calc(env(safe-area-inset-left) + 8px);right:calc(env(safe-area-inset-right) + 8px);
+  bottom:calc(env(safe-area-inset-bottom) + 66px);max-height:56%;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);
+  border-radius:14px;box-shadow:var(--shadow)}
+@media (min-width:700px){#sheet{left:auto;width:420px;bottom:calc(env(safe-area-inset-bottom) + 70px)}}
+#sheet[hidden]{display:none}
+.sh-head{display:flex;align-items:center;gap:8px;padding:10px 8px 8px 14px;border-bottom:1px solid var(--line)}
+.sh-head h2{flex:1;margin:0;font-size:15px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-wrap:balance}
+.icon-btn{width:40px;height:40px;border-radius:10px;border:0;background:none;cursor:pointer;font-size:22px;line-height:1;color:var(--muted)}
+.sh-body{overflow:auto;padding:10px 14px 14px;-webkit-overflow-scrolling:touch}
+.empty{color:var(--muted);margin:4px 0}
+.lyr{padding:10px 0;border-bottom:1px solid var(--line)}
+.lyr:last-child{border-bottom:0}
+.lyr-row{display:flex;align-items:center;gap:8px}
+.lyr-row .nm{flex:1;min-width:0}
+.lyr-row .nm b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lyr-row .nm small{color:var(--muted);font-size:12px}
+.lyr input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent)}
+.lyr input[type=color]{width:34px;height:34px;padding:0;border:1px solid var(--line);border-radius:8px;background:none}
+.opts{display:grid;grid-template-columns:auto 1fr;gap:8px 10px;align-items:center;margin:8px 0 0 30px;font-size:13px;color:var(--muted)}
+.opts select,.field select,.field input[type=search]{width:100%;min-width:0;min-height:40px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 8px}
+.opts input[type=range]{width:100%;accent-color:var(--accent)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin:8px 0 0 30px;font-size:12.5px}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px;font-size:13px;color:var(--muted)}
+.res{list-style:none;margin:0;padding:0}
+.res li button{width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);padding:10px 2px;cursor:pointer}
+.res li button b{display:block}
+.res li button small{color:var(--muted);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+table.attr{width:100%;border-collapse:collapse;font-size:14px}
+table.attr th{width:38%;text-align:left;vertical-align:top;color:var(--muted);font-weight:500;padding:6px 8px 6px 0;border-bottom:1px solid var(--line);word-break:break-word}
+table.attr td{padding:6px 0;border-bottom:1px solid var(--line);word-break:break-word;font-variant-numeric:tabular-nums}
+table.attr td.nil{color:var(--muted)}
+.row-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.radio{display:flex;align-items:center;gap:10px;min-height:44px}
+.radio input{width:20px;height:20px;accent-color:var(--accent)}
+.note{color:var(--muted);font-size:12.5px;margin:10px 0 0}
+.exp{display:flex;align-items:center;gap:10px;padding:10px 12px;margin-bottom:8px;border:1px solid var(--accent);border-radius:10px;background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.exp>div{flex:1;min-width:0}.exp b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.exp small{color:var(--muted)}
+table.attr input[type=text],table.attr select{width:100%;min-height:40px;box-sizing:border-box;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 8px}
+table.attr td.ro{color:var(--muted)}
+</style>
+<section id="sheet" hidden aria-live="polite">
+  <div class="sh-head"><h2 id="sh-title"></h2><button class="icon-btn" id="sh-close" type="button" aria-label="Cerrar panel">×</button></div>
+  <div class="sh-body" id="sh-body"></div>
+</section>
+
+<style>
+#measure{position:absolute;z-index:1095;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 66px);width:calc(100% - 16px);max-width:460px;
+  background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:10px 12px}
+#measure[hidden]{display:none}
+#measure .vals{display:flex;gap:18px;font-variant-numeric:tabular-nums;margin-bottom:8px}
+#measure .vals div small{display:block;color:var(--muted);font-size:12px}
+#measure .vals div b{font-size:18px}
+#measure .hint{color:var(--muted);font-size:12.5px;margin:0 0 8px}
+#measure .acts{display:flex;gap:8px}
+#toast{position:absolute;z-index:1200;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 64px);max-width:min(92%,460px);background:#15202B;color:#fff;
+  padding:10px 14px;border-radius:10px;box-shadow:var(--shadow);font-size:14px;text-align:center}
+#toast[hidden]{display:none}
+.leaflet-container{font-family:var(--font);background:var(--mapbg);touch-action:none}
+.leaflet-control-scale{margin-bottom:calc(env(safe-area-inset-bottom) + 66px)!important}
+.leaflet-control-attribution{font-size:10px}
+.leaflet-bottom.leaflet-right{margin-bottom:calc(env(safe-area-inset-bottom) + 58px)}
+body.measuring .leaflet-container{cursor:crosshair}
+</style>
+<div id="measure" hidden>
+  <div class="vals"><div><small>Longitud</small><b id="m-len">0 m</b></div><div><small>Superficie (cerrando)</small><b id="m-area">—</b></div></div>
+  <p class="hint">Toca el mapa para añadir vértices.</p>
+  <div class="acts">
+    <button class="btn small" id="m-undo" type="button">Deshacer</button>
+    <button class="btn small" id="m-clear" type="button">Borrar</button>
+    <button class="btn small" id="m-exit" type="button">Salir</button>
+  </div>
+</div>
+<div id="toast" hidden role="status"></div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="vendor/proj4.js"></script>
+<script src="vendor/sql-wasm.js"></script>
+<script>
+(function(){
+'use strict';
+
+/* ---------- utilidades ---------- */
+const $ = s => document.querySelector(s);
+function h(tag, props, ...kids){
+  const el = document.createElement(tag);
+  for(const [k,v] of Object.entries(props||{})){
+    if(v==null || v===false) continue;
+    if(k==='class') el.className = v;
+    else if(k==='text') el.textContent = v;
+    else if(k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if(v===true) el.setAttribute(k,'');
+    else el.setAttribute(k,v);
+  }
+  for(const c of kids.flat()){ if(c==null) continue; el.append(c.nodeType ? c : document.createTextNode(String(c))); }
+  return el;
+}
+const norm = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+const fmtInt = n => new Intl.NumberFormat('es-ES').format(n);
+const fmtNum = (n,d=2) => new Intl.NumberFormat('es-ES',{maximumFractionDigits:d}).format(n);
+const tick = () => new Promise(r => setTimeout(r));
+let toastTimer = null;
+function toast(msg, ms=3500){
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  if(ms>0) toastTimer = setTimeout(()=>{ t.hidden = true; }, ms);
+}
+function hideToast(){ $('#toast').hidden = true; }
+function store(k,v){ try{ if(v===undefined) return localStorage.getItem(k); localStorage.setItem(k,v);}catch(e){ return null; } }
+
+/* ---------- sistemas de referencia ---------- */
+const IDENT = new Set([4326,4258,4979,4619,4081]);
+const UTM = (z,el,extra='') => `+proj=utm +zone=${z} ${el} +units=m +no_defs${extra}`;
+const GRS80 = '+ellps=GRS80', WGS = '+datum=WGS84';
+const ED50 = ' +towgs84=-131,-100.3,-163.4,-1.244,-1.020,-1.144,9.39';
+const KNOWN = {
+  3857:'+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs',
+  25828:UTM(28,GRS80), 25829:UTM(29,GRS80), 25830:UTM(30,GRS80), 25831:UTM(31,GRS80),
+  4082:UTM(28,GRS80), 4083:UTM(28,GRS80), 4087:'+proj=eqc +lat_ts=0 +lat_0=0 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs',
+  32628:UTM(28,WGS), 32629:UTM(29,WGS), 32630:UTM(30,WGS), 32631:UTM(31,WGS),
+  23028:UTM(28,'+ellps=intl',ED50), 23029:UTM(29,'+ellps=intl',ED50), 23030:UTM(30,'+ellps=intl',ED50), 23031:UTM(31,'+ellps=intl',ED50)
+};
+function projFor(db, srsId){
+  if(srsId==null || IDENT.has(srsId) || srsId<=0) return null;
+  let code = srsId, def = null;
+  try{
+    const r = db.exec('SELECT organization, organization_coordsys_id, definition FROM gpkg_spatial_ref_sys WHERE srs_id='+Number(srsId));
+    if(r[0]){ const [o,c,d] = r[0].values[0]; if(String(o).toUpperCase()==='EPSG') code = c; def = d; }
+  }catch(e){}
+  if(IDENT.has(code)) return null;
+  if(KNOWN[code]) return proj4(KNOWN[code], 'EPSG:4326');
+  if(def && def!=='undefined'){
+    try{ return proj4(def, 'EPSG:4326'); }catch(e){}
+  }
+  throw new Error('Sistema de referencia no soportado (EPSG:'+code+')');
+}
+function tcoords(c, fn){ return typeof c[0]==='number' ? fn(c) : c.map(x=>tcoords(x,fn)); }
+function tgeom(g, fn){
+  if(g.type==='GeometryCollection') return {type:g.type, geometries:g.geometries.map(x=>tgeom(x,fn))};
+  return {type:g.type, coordinates:tcoords(g.coordinates, fn)};
+}
+
+/* ---------- lectura de geometrías GeoPackage (GPB + WKB) ---------- */
+function parseGPB(u8){
+  if(!u8 || u8.length<9 || u8[0]!==0x47 || u8[1]!==0x50) return null;
+  const flags = u8[3];
+  if((flags>>4)&1) return null;                       // geometría vacía
+  const env = [0,32,48,48,64][(flags>>1)&7];
+  if(env===undefined) return null;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  return readWKB(dv, 8+env);
+}
+function readWKB(dv, start){
+  let p = start;
+  function geom(){
+    const le = dv.getUint8(p++) === 1;
+    let t = dv.getUint32(p, le); p += 4;
+    let z = !!(t & 0x80000000), m = !!(t & 0x40000000);
+    if(t & 0x20000000) p += 4;                          // SRID de EWKB
+    t = (t & 0x0FFFFFFF);
+    const iso = Math.floor(t/1000);
+    if(iso===1 || iso===3) z = true;
+    if(iso===2 || iso===3) m = true;
+    t = t % 1000;
+    const dims = 2 + (z?1:0) + (m?1:0);
+    const pt = () => { const x = dv.getFloat64(p,le), y = dv.getFloat64(p+8,le); p += 8*dims; return [x,y]; };
+    const n32 = () => { const n = dv.getUint32(p,le); p += 4; return n; };
+    const pts = () => { const n = n32(), a = new Array(n); for(let i=0;i<n;i++) a[i]=pt(); return a; };
+    switch(t){
+      case 1: { const c = pt(); return (isNaN(c[0])||isNaN(c[1])) ? null : {type:'Point', coordinates:c}; }
+      case 2: return {type:'LineString', coordinates:pts()};
+      case 3: { const n = n32(), r = []; for(let i=0;i<n;i++) r.push(pts()); return {type:'Polygon', coordinates:r}; }
+      case 4: case 5: case 6: case 7: {
+        const n = n32(), gs = [];
+        for(let i=0;i<n;i++){ const g = geom(); if(g) gs.push(g); }
+        if(t===7) return {type:'GeometryCollection', geometries:gs};
+        const name = t===4?'MultiPoint':t===5?'MultiLineString':'MultiPolygon';
+        return {type:name, coordinates:gs.map(g=>g.coordinates)};
+      }
+      default: throw new Error('Tipo de geometría no soportado ('+t+')');
+    }
+  }
+  return geom();
+}
+
+/* ---------- SQLite en el navegador ---------- */
+let SQLP = null;
+const withTimeout = (p,ms) => Promise.race([p, new Promise((_,r)=>setTimeout(()=>r(new Error('tiempo agotado')),ms))]);
+const loadScript = src => new Promise((res,rej)=>{ const s=document.createElement('script'); s.src=src; s.onload=res; s.onerror=()=>rej(new Error('No se pudo cargar '+src)); document.head.append(s); });
+function getSQL(){
+  if(!SQLP) SQLP = (async()=>{
+    try{ return await withTimeout(initSqlJs({locateFile:f=>'vendor/'+f}), 12000); }
+    catch(e){ console.warn('WASM no disponible, uso la versión asm.js', e); await loadScript('vendor/sql-asm.js'); return await initSqlJs(); }
+  })();
+  return SQLP;
+}
+
+/* ---------- mapa ---------- */
+const map = L.map('map',{zoomControl:false, preferCanvas:true, maxZoom:22, minZoom:2, worldCopyJump:false}).setView([40.4168,-3.7038],6);
+if(window.matchMedia && matchMedia('(hover:hover)').matches) L.control.zoom({position:'bottomright'}).addTo(map);
+L.control.scale({imperial:false, position:'bottomleft'}).addTo(map);
+const renderer = L.canvas({padding:0.5, tolerance:10});
+
+let tileOk=0, tileErr=0, tileWarned=false;
+function watchTiles(l){
+  l.on('tileload', ()=>{ tileOk++; });
+  l.on('tileerror', ()=>{ tileErr++; if(!tileWarned && tileOk===0 && tileErr>=6){ tileWarned=true; toast('No se pueden cargar mapas de fondo en este entorno. Las capas del GPKG se ven igualmente.',7000);} });
+  return l;
+}
+const BASES = {
+  none:{name:'Sin fondo'},
+  osm:{name:'OpenStreetMap', make:()=>L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:22,maxNativeZoom:19,attribution:'© OpenStreetMap'})},
+  pnoa:{name:'Ortofoto PNOA (IGN)', make:()=>L.tileLayer.wms('https://www.ign.es/wms-inspire/pnoa-ma',{layers:'OI.OrthoimageCoverage',format:'image/jpeg',maxZoom:22,attribution:'PNOA © IGN'})},
+  ign:{name:'Mapa base IGN', make:()=>L.tileLayer.wms('https://www.ign.es/wms-inspire/ign-base',{layers:'IGNBaseTodo',format:'image/jpeg',maxZoom:22,attribution:'© IGN'})}
+};
+let baseKey = store('vg-base') || 'osm', baseLayer = null, catastroOn = store('vg-cat')==='1';
+const catastro = watchTiles(L.tileLayer.wms('https://ovc.catastro.meh.es/Cartografia/WMS/ServidorWMS.aspx',{layers:'Catastro',format:'image/png',transparent:true,maxZoom:22,zIndex:5,attribution:'Catastro'}));
+function applyBase(){
+  if(baseLayer){ map.removeLayer(baseLayer); baseLayer=null; }
+  if(BASES[baseKey] && BASES[baseKey].make){ baseLayer = watchTiles(BASES[baseKey].make()).addTo(map); baseLayer.bringToBack(); }
+  if(catastroOn){ if(!map.hasLayer(catastro)) catastro.addTo(map); } else if(map.hasLayer(catastro)) map.removeLayer(catastro);
+}
+if(!BASES[baseKey]) baseKey='osm';
+
+/* ---------- capas ---------- */
+const LAYER_COLORS = ['#E4572E','#2E86AB','#76B041','#F2A541','#8E5BD6','#17BEBB'];
+const CAT = ['#2E86AB','#E4572E','#76B041','#F2A541','#8E5BD6','#17BEBB','#D1495B','#00A878','#EDAE49','#30638E','#C77DFF'];
+const OTHER = '#8A96A0';
+const state = { layers:[], fileRecs:[], sample:false, nextId:1, sel:null, hl:null, mode:null, flag:false, editing:false };
+
+const isArea = f => f.geometry && /Polygon/.test(f.geometry.type);
+function styleFor(layer, f){
+  const area = isArea(f);
+  let c = layer.color;
+  if(layer.colorBy){ const v = normVal(f.properties[layer.colorBy]); c = layer.catColors.get(v) || OTHER; }
+  if(f.geometry && f.geometry.type.includes('Point')) return {color:'#fff', weight:1.5, opacity:1, fillColor:c, fillOpacity:0.9};
+  return {color:c, weight:area?1.6:3, opacity:1, fillColor:c, fillOpacity:area?layer.fill:0};
+}
+const normVal = v => (v==null || v==='') ? '(vacío)' : String(v);
+
+function setColorBy(layer, field){
+  layer.colorBy = field || null; layer.legend = []; layer.catColors = new Map();
+  if(field){
+    const cnt = new Map();
+    for(const f of layer.features){ const v = normVal(f.properties[field]); cnt.set(v,(cnt.get(v)||0)+1); }
+    const sorted = [...cnt.entries()].sort((a,b)=>b[1]-a[1]);
+    const slots = CAT.length;
+    sorted.slice(0,slots).forEach(([v,c],i)=>{ layer.catColors.set(v,CAT[i]); layer.legend.push({v,c,color:CAT[i]}); });
+    if(sorted.length>slots) layer.legend.push({v:'Otros', c:sorted.slice(slots).reduce((s,[,c])=>s+c,0), color:OTHER});
+  }
+  layer.gj.setStyle(f=>styleFor(layer,f));
+}
+
+function addLayer(info){
+  const layer = Object.assign({id:state.nextId++, visible:true, fill:0.35, colorBy:null, legend:[], catColors:new Map()}, info);
+  layer.color = LAYER_COLORS[(state.layers.length) % LAYER_COLORS.length];
+  const fc = {type:'FeatureCollection', features:layer.features};
+  layer.gj = L.geoJSON(fc,{
+    renderer,
+    style:f=>styleFor(layer,f),
+    pointToLayer:(f,ll)=>L.circleMarker(ll,{radius:6,renderer,...styleFor(layer,f)}),
+    onEachFeature:(f,l)=>l.on('click', e=>onFeatureClick(e,f,layer))
+  }).addTo(map);
+  layer.bounds = layer.gj.getBounds();
+  state.layers.push(layer);
+  if(layer.fileRec) layer.fileRec.layers++;
+  return layer;
+}
+function removeLayer(layer){
+  map.removeLayer(layer.gj);
+  state.layers = state.layers.filter(l=>l!==layer);
+  if(state.sel && state.sel.layer===layer) deselect();
+  const rec = layer.fileRec;
+  if(rec && --rec.layers<=0 && !rec.loading){ closeRec(rec); state.fileRecs = state.fileRecs.filter(r=>r!==rec); }
+  updateFileInfo();
+}
+function closeRec(rec){ if(rec.closed) return; rec.closed = true; try{ rec.db.close(); }catch(e){} }
+function clearLayers(){ [...state.layers].forEach(removeLayer); state.fileRecs.forEach(closeRec); state.fileRecs=[]; }
+function fitAll(layers){
+  let b = null;
+  for(const l of layers){ if(l.bounds && l.bounds.isValid()) b = b ? b.extend(l.bounds) : L.latLngBounds(l.bounds.getSouthWest(), l.bounds.getNorthEast()); }
+  if(b){ const top = 70, bottom = 80; map.fitBounds(b,{paddingTopLeft:[24,top],paddingBottomRight:[24,bottom],maxZoom:19}); }
+}
+function updateFileInfo(){
+  const n = state.layers.length, feats = state.layers.reduce((s,l)=>s+l.features.length,0);
+  const pend = state.fileRecs.reduce((t,r)=>t+r.edits,0);
+  $('#fi-title').textContent = state.sample ? 'Datos de ejemplo' : (state.fileRecs.length ? state.fileRecs.map(r=>r.name).join(', ') : 'Visor GPKG');
+  $('#fi-sub').textContent = n ? `${n} ${n===1?'capa':'capas'} · ${fmtInt(feats)} elementos` + (pend ? ` · ${pend} sin exportar` : '') : 'Abre un archivo .gpkg';
+}
+
+/* ---------- selección y atributos ---------- */
+function onFeatureClick(e, f, layer){
+  if(M.active) return;
+  state.flag = true; setTimeout(()=>{ state.flag=false; },0);
+  select(f, layer, false);
+}
+function select(f, layer, zoom){
+  deselect(true);
+  state.editing = false;
+  state.sel = {f, layer};
+  const style = {color:'#FFD400', weight:4, opacity:1, fillColor:'#FFD400', fillOpacity:0.15};
+  state.hl = L.geoJSON(f,{renderer, style:()=>style, pointToLayer:(ft,ll)=>L.circleMarker(ll,{renderer,radius:11,...style}), interactive:false}).addTo(map);
+  if(zoom){ const b = state.hl.getBounds(); if(b.isValid()) { if(f.geometry.type==='Point') map.setView(b.getCenter(), Math.max(map.getZoom(),18)); else map.fitBounds(b,{paddingTopLeft:[30,70],paddingBottomRight:[30,330],maxZoom:20}); } }
+  openSheet('info');
+}
+function deselect(keepSheet){
+  if(state.hl){ map.removeLayer(state.hl); state.hl=null; }
+  state.sel = null;
+  if(!keepSheet && state.mode==='info') closeSheet();
+}
+function featureTitle(f, layer){
+  const keys = layer.fields;
+  const pref = keys.find(k=>/^(nombre|name|titular|propietario|ref|referencia|refcat|parcela|id)/i.test(k));
+  const k = pref || keys[0];
+  const v = k!=null ? f.properties[k] : null;
+  return (v==null||v==='') ? layer.name : String(v);
+}
+
+/* ---------- panel inferior ---------- */
+const TITLES = {layers:'Capas', search:'Buscar', basemap:'Mapa de fondo', info:'Atributos'};
+function openSheet(mode){
+  state.mode = mode;
+  $('#sheet').hidden = false;
+  $('#sh-title').textContent = TITLES[mode] || '';
+  document.querySelectorAll('.tab').forEach(t=>t.setAttribute('aria-pressed', String(t.dataset.mode===mode || (t.dataset.mode==='measure'&&M.active) || (t.dataset.mode==='gps'&&gpsWatch!==null))));
+  const body = $('#sh-body'); body.replaceChildren();
+  if(mode==='layers') renderLayers(body);
+  else if(mode==='search') renderSearch(body);
+  else if(mode==='basemap') renderBase(body);
+  else if(mode==='info') renderInfo(body);
+}
+function closeSheet(){
+  state.mode = null; $('#sheet').hidden = true;
+  document.querySelectorAll('.tab').forEach(t=>t.setAttribute('aria-pressed', String((t.dataset.mode==='measure'&&M.active) || (t.dataset.mode==='gps'&&gpsWatch!==null))));
+}
+
+function renderLayers(body){
+  for(const rec of state.fileRecs.filter(r=>r.edits>0)){
+    body.append(h('div',{class:'exp'}, h('div',{}, h('b',{text:rec.name}), h('small',{text:`${rec.edits} ${rec.edits===1?'cambio':'cambios'} sin exportar`})),
+      h('button',{class:'btn primary small',type:'button',text:'Exportar',onclick:()=>exportFile(rec)})));
+  }
+  if(!state.layers.length){ body.append(h('p',{class:'empty',text:'No hay capas. Pulsa «Abrir GPKG» para cargar un archivo.'})); return; }
+  for(const layer of state.layers){
+    const cb = h('input',{type:'checkbox',id:'v'+layer.id,'aria-label':'Mostrar '+layer.name, onchange:e=>{ layer.visible=e.target.checked; layer.visible ? map.addLayer(layer.gj) : map.removeLayer(layer.gj); if(!layer.visible && state.sel && state.sel.layer===layer){ deselect(); } }});
+    cb.checked = layer.visible;
+    const color = h('input',{type:'color',value:layer.color,'aria-label':'Color de '+layer.name, oninput:e=>{ layer.color=e.target.value; layer.gj.setStyle(f=>styleFor(layer,f)); }});
+    const sel = h('select',{id:'cb'+layer.id,onchange:e=>{ setColorBy(layer,e.target.value); openSheet('layers'); }},
+      h('option',{value:'',text:'Color único'}), layer.fields.map(f=>h('option',{value:f,text:f})));
+    sel.value = layer.colorBy || '';
+    const range = h('input',{type:'range',min:'0',max:'1',step:'0.05',value:String(layer.fill),'aria-label':'Transparencia del relleno', oninput:e=>{ layer.fill=parseFloat(e.target.value); layer.gj.setStyle(f=>styleFor(layer,f)); }});
+    const el = h('div',{class:'lyr'},
+      h('div',{class:'lyr-row'}, cb, color,
+        h('div',{class:'nm'}, h('b',{text:layer.name}), h('small',{text:`${fmtInt(layer.features.length)} elementos · ${layer.kind}${layer.file?' · '+layer.file:''}`})),
+        h('button',{class:'btn small',type:'button','aria-label':'Zoom a '+layer.name,text:'Zoom',onclick:()=>{ if(layer.bounds.isValid()) map.fitBounds(layer.bounds,{paddingTopLeft:[24,70],paddingBottomRight:[24,330],maxZoom:19}); }}),
+        h('button',{class:'icon-btn','aria-label':'Quitar '+layer.name,text:'×',onclick:()=>{ removeLayer(layer); openSheet('layers'); }})),
+      h('div',{class:'opts'}, h('label',{for:'cb'+layer.id,text:'Colorear por'}), sel, h('span',{text:'Relleno'}), range));
+    if(layer.legend.length){
+      el.append(h('div',{class:'legend'}, layer.legend.map(l=>h('span',{}, h('i',{style:'background:'+l.color}), `${l.v} (${fmtInt(l.c)})`))));
+    }
+    body.append(el);
+  }
+}
+
+function renderInfo(body){
+  if(!state.sel){ body.append(h('p',{class:'empty',text:'Toca un elemento del mapa para ver sus atributos.'})); return; }
+  const {f, layer} = state.sel;
+  $('#sh-title').textContent = featureTitle(f, layer);
+  if(state.editing && layer.fileRec){ renderEdit(body, f, layer); return; }
+  const rows = layer.fields.map(k=>{
+    const v = f.properties[k]; const nil = (v==null||v==='');
+    return h('tr',{}, h('th',{text:k}), h('td',{class:nil?'nil':'',text:nil?'—':(typeof v==='number'?fmtNum(v,4):String(v))}));
+  });
+  body.append(h('p',{class:'note',style:'margin:0 0 8px',text:layer.name}), h('table',{class:'attr'}, h('tbody',{}, rows)));
+  body.append(h('div',{class:'row-actions'},
+    layer.fileRec ? h('button',{class:'btn primary small',type:'button',text:'Editar',onclick:()=>{ state.editing=true; openSheet('info'); }}) : null,
+    h('button',{class:'btn small',type:'button',text:'Zoom al elemento',onclick:()=>select(f,layer,true)}),
+    h('button',{class:'btn small',type:'button',text:'Copiar datos',onclick:async()=>{
+      const txt = layer.fields.map(k=>k+': '+normVal(f.properties[k])).join('\n');
+      try{ await navigator.clipboard.writeText(txt); toast('Datos copiados'); }catch(e){ toast('No se pudo copiar en este entorno'); }
+    }}),
+    layer.fileRec && layer.fileRec.edits>0 ? h('button',{class:'btn small',type:'button',text:`Exportar GPKG (${layer.fileRec.edits})`,onclick:()=>exportFile(layer.fileRec)}) : null));
+  if(!layer.fileRec) body.append(h('p',{class:'note',text:'Los datos de ejemplo no se pueden editar. Abre un GPKG para editar sus atributos.'}));
+}
+
+const qid = n => '"'+String(n).replace(/"/g,'""')+'"';
+function distinctVals(layer, k){
+  const set = new Set();
+  for(const f of layer.features){ const v = f.properties[k]; if(v!=null && v!==''){ set.add(String(v)); if(set.size>12) return null; } }
+  return [...set].sort();
+}
+function renderEdit(body, f, layer){
+  const inputs = {};
+  const rows = layer.fields.map((k,i)=>{
+    const ci = layer.colInfo[k] || {}, v = f.properties[k], t = (ci.type||'').toUpperCase();
+    if(ci.pk || v instanceof Uint8Array || v==='[binario]') return h('tr',{}, h('th',{text:k}), h('td',{class:'ro',text:v==null?'—':String(v)}));
+    let el;
+    if(/BOOL/.test(t)){
+      el = h('select',{id:'e'+i}, h('option',{value:'',text:'—'}), h('option',{value:'1',text:'Sí'}), h('option',{value:'0',text:'No'})); el.value = v==null?'':String(v);
+    } else if(/INT|REAL|FLOA|DOUB|NUM|DEC/.test(t)){
+      el = h('input',{type:'text',id:'e'+i,inputmode:/INT/.test(t)?'numeric':'decimal',autocomplete:'off',value:v==null?'':String(v)});
+    } else {
+      const dv = distinctVals(layer,k);
+      el = h('input',{type:'text',id:'e'+i,autocomplete:'off',autocapitalize:'off',list:dv?'dl'+i:null,value:v==null?'':String(v)});
+      if(dv) body.append(h('datalist',{id:'dl'+i}, dv.map(x=>h('option',{value:x}))));
+    }
+    inputs[k] = el;
+    return h('tr',{}, h('th',{}, h('label',{for:'e'+i,text:k})), h('td',{}, el));
+  });
+  body.append(h('p',{class:'note',style:'margin:0 0 8px',text:layer.name+' · editando'}), h('table',{class:'attr'}, h('tbody',{}, rows)),
+    h('div',{class:'row-actions'},
+      h('button',{class:'btn primary small',type:'button',text:'Guardar',onclick:()=>saveEdit(f,layer,inputs)}),
+      h('button',{class:'btn small',type:'button',text:'Cancelar',onclick:()=>{ state.editing=false; openSheet('info'); }})));
+}
+function saveEdit(f, layer, inputs){
+  const sets = [], params = [], changes = {};
+  for(const [k,el] of Object.entries(inputs)){
+    const ci = layer.colInfo[k] || {}, t = (ci.type||'').toUpperCase(), old = f.properties[k];
+    const raw = el.value.trim(); let val;
+    if(raw==='' && !(/TEXT|CHAR|CLOB/.test(t) && ci.notnull)) val = null;
+    else if(/INT|BOOL/.test(t)){ val = parseInt(raw,10); if(!/^[+-]?\d+$/.test(raw)){ toast('«'+k+'» debe ser un número entero.',4500); return; } }
+    else if(/REAL|FLOA|DOUB|NUM|DEC/.test(t)){ val = Number(raw.replace(',','.')); if(!Number.isFinite(val)){ toast('«'+k+'» debe ser un número.',4500); return; } }
+    else val = el.value;
+    if(val===null && ci.notnull){ toast('«'+k+'» no puede quedar vacío.',4500); return; }
+    if((old==null ? null : old)===val) continue;
+    sets.push(qid(k)+'=?'); params.push(val); changes[k] = val;
+  }
+  if(!sets.length){ state.editing=false; openSheet('info'); toast('Sin cambios'); return; }
+  const rec = layer.fileRec;
+  try{
+    rec.db.run('UPDATE '+qid(layer.table)+' SET '+sets.join(',')+' WHERE rowid=?', [...params, f._rid]);
+    try{ rec.db.run("UPDATE gpkg_contents SET last_change=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE table_name=?", [layer.table]); }catch(e){}
+  }catch(e){ toast('No se pudo guardar: '+e.message,7000); return; }
+  Object.assign(f.properties, changes); f._s = undefined; rec.edits++;
+  if(layer.colorBy) setColorBy(layer, layer.colorBy); else layer.gj.setStyle(ft=>styleFor(layer,ft));
+  state.editing = false; updateFileInfo(); openSheet('info');
+  toast('Guardado. Recuerda exportar el GPKG para conservar los cambios.',4500);
+}
+async function exportFile(rec){
+  try{
+    const data = rec.db.export();
+    const fname = rec.name.replace(/\.gpkg$/i,'') + '_editado.gpkg';
+    const file = new File([data], fname, {type:'application/geopackage+sqlite3'});
+    if(navigator.canShare && navigator.canShare({files:[file]})){
+      try{ await navigator.share({files:[file], title:fname}); rec.edits = 0; updateFileInfo(); if(state.mode) openSheet(state.mode); toast('Elige «Guardar en Archivos» y tu carpeta de OneDrive.',5000); return; }
+      catch(e){ if(e && e.name==='AbortError') return; }
+    }
+    const url = URL.createObjectURL(file), a = h('a',{href:url,download:fname});
+    document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),15000);
+    toast('Descarga de '+fname+' iniciada. Si no aparece, abre el visor desde tu propio sitio web.',6000);
+  }catch(e){ toast('No se pudo exportar: '+e.message,7000); }
+}
+
+let searchTimer = null;
+function renderSearch(body){
+  if(!state.layers.length){ body.append(h('p',{class:'empty',text:'Carga un GPKG para poder buscar en sus atributos.'})); return; }
+  const lsel = h('select',{id:'s-layer',onchange:fillFields}, h('option',{value:'all',text:'Todas las capas'}), state.layers.map(l=>h('option',{value:String(l.id),text:l.name})));
+  const fsel = h('select',{id:'s-field',onchange:run}, h('option',{value:'',text:'Todos los campos'}));
+  const inp = h('input',{type:'search',id:'s-text',placeholder:'Referencia, titular, número…',autocomplete:'off',autocapitalize:'off',oninput:()=>{ clearTimeout(searchTimer); searchTimer=setTimeout(run,180); }});
+  const out = h('ul',{class:'res',id:'s-out'});
+  const info = h('p',{class:'note',id:'s-info'});
+  body.append(h('div',{class:'field'}, h('label',{for:'s-text',text:'Texto a buscar'}), inp),
+              h('div',{class:'field'}, h('label',{for:'s-layer',text:'Capa'}), lsel),
+              h('div',{class:'field'}, h('label',{for:'s-field',text:'Campo'}), fsel), info, out);
+  if(state.layers.length===1) lsel.value = String(state.layers[0].id);
+  function fillFields(){
+    fsel.replaceChildren(h('option',{value:'',text:'Todos los campos'}));
+    if(lsel.value!=='all'){ const l = state.layers.find(x=>String(x.id)===lsel.value); if(l) l.fields.forEach(f=>fsel.append(h('option',{value:f,text:f}))); }
+    run();
+  }
+  function run(){
+    out.replaceChildren(); info.textContent='';
+    const q = norm(inp.value.trim()); if(!q) return;
+    const layers = lsel.value==='all' ? state.layers : state.layers.filter(l=>String(l.id)===lsel.value);
+    const field = fsel.value; let found = 0, shown = 0;
+    for(const layer of layers){
+      for(const f of layer.features){
+        let hit;
+        if(field) hit = f.properties[field]!=null && norm(f.properties[field]).includes(q);
+        else { if(f._s===undefined) f._s = norm(layer.fields.map(k=>f.properties[k]).filter(v=>v!=null).join(' | ')); hit = f._s.includes(q); }
+        if(!hit) continue;
+        found++;
+        if(shown<40){
+          shown++;
+          const sub = layer.fields.filter(k=>f.properties[k]!=null && f.properties[k]!=='').slice(0,4).map(k=>k+': '+f.properties[k]).join(' · ');
+          out.append(h('li',{}, h('button',{type:'button',onclick:()=>select(f,layer,true)}, h('b',{text:featureTitle(f,layer)}), h('small',{text:layer.name+(sub?' — '+sub:'')}))));
+        }
+      }
+    }
+    info.textContent = found ? (found>shown ? `${fmtInt(found)} resultados, se muestran ${shown}. Afina la búsqueda.` : `${fmtInt(found)} ${found===1?'resultado':'resultados'}`) : 'Sin resultados.';
+  }
+  fillFields();
+}
+
+function renderBase(body){
+  for(const [k,b] of Object.entries(BASES)){
+    const r = h('input',{type:'radio',name:'base',id:'b-'+k,value:k,onchange:()=>{ baseKey=k; store('vg-base',k); applyBase(); }});
+    r.checked = (k===baseKey);
+    body.append(h('label',{class:'radio',for:'b-'+k}, r, b.name));
+  }
+  const c = h('input',{type:'checkbox',id:'b-cat',onchange:e=>{ catastroOn=e.target.checked; store('vg-cat',catastroOn?'1':'0'); applyBase(); }});
+  c.checked = catastroOn;
+  body.append(h('label',{class:'radio',for:'b-cat'}, c, 'Superponer parcelas del Catastro'),
+    h('p',{class:'note',text:'Los fondos se descargan de servidores externos y necesitan conexión a internet.'}));
+}
+
+/* ---------- medición ---------- */
+const M = {active:false, pts:[], line:null, poly:null, dots:L.layerGroup()};
+const rad = d => d*Math.PI/180;
+function ringArea(p){ const R=6378137; let a=0; for(let i=0;i<p.length;i++){ const p1=p[i], p2=p[(i+1)%p.length]; a += rad(p2.lng-p1.lng)*(2+Math.sin(rad(p1.lat))+Math.sin(rad(p2.lat))); } return Math.abs(a*R*R/2); }
+function fmtLen(m){ return m<1000 ? fmtNum(m,1)+' m' : fmtNum(m/1000,3)+' km'; }
+function fmtArea(a){ return a<10000 ? fmtNum(a,1)+' m²' : fmtNum(a/10000,4)+' ha'; }
+function toggleMeasure(on){
+  M.active = on; document.body.classList.toggle('measuring', on); $('#measure').hidden = !on;
+  if(on){ if(state.mode) closeSheet(); deselect(); M.dots.addTo(map); }
+  else { clearMeasure(); map.removeLayer(M.dots); }
+  document.querySelector('.tab[data-mode="measure"]').setAttribute('aria-pressed', String(on));
+}
+function clearMeasure(){ M.pts=[]; M.dots.clearLayers(); if(M.line){map.removeLayer(M.line);M.line=null;} if(M.poly){map.removeLayer(M.poly);M.poly=null;} updateMeasure(); }
+function addPoint(ll){ M.pts.push(ll); updateMeasure(); }
+function updateMeasure(){
+  M.dots.clearLayers();
+  M.pts.forEach(p=>L.circleMarker(p,{radius:5,color:'#fff',weight:2,fillColor:'#E4572E',fillOpacity:1,interactive:false}).addTo(M.dots));
+  if(M.line){ map.removeLayer(M.line); M.line=null; } if(M.poly){ map.removeLayer(M.poly); M.poly=null; }
+  if(M.pts.length>=2) M.line = L.polyline(M.pts,{color:'#E4572E',weight:3,interactive:false}).addTo(map);
+  if(M.pts.length>=3) M.poly = L.polygon(M.pts,{color:'#E4572E',weight:0,fillColor:'#E4572E',fillOpacity:0.18,interactive:false}).addTo(map);
+  let len = 0; for(let i=1;i<M.pts.length;i++) len += M.pts[i-1].distanceTo(M.pts[i]);
+  $('#m-len').textContent = fmtLen(len);
+  $('#m-area').textContent = M.pts.length>=3 ? fmtArea(ringArea(M.pts)) : '—';
+}
+
+/* ---------- GPS ---------- */
+let gpsWatch = null, gpsDot = null, gpsAcc = null, gpsCentered = false;
+function stopGPS(){
+  if(gpsWatch!==null && navigator.geolocation) navigator.geolocation.clearWatch(gpsWatch);
+  gpsWatch = null; if(gpsDot){map.removeLayer(gpsDot);gpsDot=null;} if(gpsAcc){map.removeLayer(gpsAcc);gpsAcc=null;}
+  document.querySelector('.tab[data-mode="gps"]').setAttribute('aria-pressed','false');
+}
+function toggleGPS(){
+  if(gpsWatch!==null){ stopGPS(); return; }
+  if(!navigator.geolocation){ toast('Este navegador no ofrece ubicación.'); return; }
+  gpsCentered = false;
+  try{
+    gpsWatch = navigator.geolocation.watchPosition(pos=>{
+      const ll = L.latLng(pos.coords.latitude, pos.coords.longitude);
+      if(!gpsDot){ gpsAcc = L.circle(ll,{radius:pos.coords.accuracy,color:'#2E86AB',weight:1,fillOpacity:0.1,interactive:false}).addTo(map); gpsDot = L.circleMarker(ll,{radius:8,color:'#fff',weight:3,fillColor:'#2E86AB',fillOpacity:1,interactive:false}).addTo(map); }
+      else { gpsDot.setLatLng(ll); gpsAcc.setLatLng(ll); gpsAcc.setRadius(pos.coords.accuracy); }
+      if(!gpsCentered){ gpsCentered = true; map.setView(ll, Math.max(map.getZoom(),17)); }
+    }, err=>{ stopGPS(); toast('No se pudo obtener la ubicación ('+err.message+'). Revisa el permiso de ubicación del navegador.',6000); },
+    {enableHighAccuracy:true, maximumAge:5000, timeout:20000});
+    document.querySelector('.tab[data-mode="gps"]').setAttribute('aria-pressed','true');
+  }catch(e){ gpsWatch=null; toast('Ubicación no disponible en este entorno.'); }
+}
+
+/* ---------- carga de GeoPackage ---------- */
+async function readLayer(db, tbl, gcol, gtype, srsId, fileName){
+  const conv = projFor(db, srsId);
+  const fn = conv ? (p=>conv.forward(p)) : null;
+  const q = '"'+tbl.replace(/"/g,'""')+'"';
+  const total = db.exec('SELECT COUNT(*) FROM '+q)[0].values[0][0];
+  const colInfo = {};
+  try{ (db.exec('PRAGMA table_info('+q+')')[0]||{values:[]}).values.forEach(r=>{ colInfo[r[1]] = {type:r[2], notnull:!!r[3], pk:!!r[5]}; }); }catch(e){}
+  const st = db.prepare('SELECT rowid AS "__rid", * FROM '+q);
+  const cols = st.getColumnNames(), gi = cols.indexOf(gcol, 1);
+  if(gi<0){ st.free(); throw new Error('no se encuentra la columna de geometría'); }
+  const fields = cols.filter((c,i)=>i!==gi && i!==0);
+  const feats = []; let n = 0, bad = 0;
+  while(st.step()){
+    const row = st.get();
+    n++;
+    try{
+      let g = parseGPB(row[gi]);
+      if(g){
+        if(fn) g = tgeom(g, fn);
+        const props = {};
+        for(let i=1;i<cols.length;i++){ if(i===gi) continue; const v = row[i]; props[cols[i]] = (v instanceof Uint8Array) ? '[binario]' : v; }
+        feats.push({type:'Feature', geometry:g, properties:props, _rid:row[0]});
+      }
+    }catch(e){ bad++; }
+    if(n%1500===0){ toast(`Leyendo «${tbl}»: ${fmtInt(n)} de ${fmtInt(total)}`,0); await tick(); }
+  }
+  st.free();
+  const gt = (gtype||'').toUpperCase();
+  const kind = gt.includes('POLYGON') ? 'polígonos' : gt.includes('LINE') ? 'líneas' : gt.includes('POINT') ? 'puntos' : 'geometrías';
+  return {feats, fields, kind, bad, total, colInfo};
+}
+
+async function openGpkg(file){
+  toast('Abriendo '+file.name+'…',0); await tick();
+  const SQL = await getSQL();
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if(new TextDecoder().decode(buf.subarray(0,15))!=='SQLite format 3') throw new Error('no es un GeoPackage (ni una base SQLite).');
+  const db = new SQL.Database(buf);
+  const rec = {name:file.name, db, edits:0, layers:0, loading:true, closed:false};
+  const added = [];
+  try{
+    let contents, gcs;
+    try{
+      contents = (db.exec("SELECT table_name, COALESCE(identifier, table_name) FROM gpkg_contents WHERE data_type='features'")[0]||{values:[]}).values;
+      gcs = (db.exec('SELECT table_name, column_name, geometry_type_name, srs_id FROM gpkg_geometry_columns')[0]||{values:[]}).values;
+    }catch(e){ throw new Error('el archivo no tiene las tablas de un GeoPackage.'); }
+    const tiles = (db.exec("SELECT COUNT(*) FROM gpkg_contents WHERE data_type IN ('tiles','2d-gridded-coverage')")[0]||{values:[[0]]}).values[0][0];
+    if(!contents.length) throw new Error('no contiene capas vectoriales.');
+    if(state.sample){ clearLayers(); state.sample = false; }
+    for(const [tbl, ident] of contents){
+      const gc = gcs.find(r=>r[0]===tbl);
+      if(!gc){ toast('Capa «'+tbl+'» sin columna de geometría, omitida.',4000); continue; }
+      try{
+        const r = await readLayer(db, tbl, gc[1], gc[2], gc[3], file.name);
+        if(!r.feats.length){ toast('La capa «'+ident+'» no tiene elementos.',3500); continue; }
+        const layer = addLayer({name: ident||tbl, table:tbl, file:file.name, fileRec:rec, colInfo:r.colInfo, features:r.feats, fields:r.fields, kind:r.kind});
+        if(!layer.bounds.isValid() || Math.abs(layer.bounds.getNorth())>90 || Math.abs(layer.bounds.getEast())>180){
+          removeLayer(layer); throw new Error('las coordenadas no encajan con su sistema de referencia (EPSG:'+gc[3]+').');
+        }
+        added.push(layer);
+        if(r.bad) toast(`«${ident}»: ${r.bad} geometrías no se pudieron leer.`,4000);
+      }catch(e){ toast('Capa «'+tbl+'»: '+e.message,6000); await new Promise(r=>setTimeout(r,1200)); }
+    }
+    if(added.length){
+      state.fileRecs.push(rec); updateFileInfo(); fitAll(added);
+      hideToast();
+      if(tiles) toast(`Se omiten ${tiles} capas ráster/teselas (no soportadas).`,5000);
+      if(state.mode==='layers') openSheet('layers');
+    }
+  } finally { rec.loading = false; if(!added.length) closeRec(rec); }
+}
+async function handleFiles(files){
+  for(const f of files){
+    try{ await openGpkg(f); }
+    catch(e){ console.error(e); toast('No se pudo abrir «'+f.name+'»: '+e.message,8000); }
+  }
+}
+
+/* ---------- datos de ejemplo (ETRS89 / UTM 30N, pasan por el mismo proceso de reproyección) ---------- */
+function loadSample(){
+  const conv = proj4(KNOWN[25830],'EPSG:4326'), fn = p=>conv.forward(p);
+  let s = 7; const rnd = () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s>>>15, 1|s); t = t + Math.imul(t ^ t>>>7, 61|t) ^ t; return ((t ^ t>>>14)>>>0)/4294967296; };
+  const x0 = 440200, y0 = 4474100, w = 62, hh = 46, states = ['Pendiente','Notificada','Ocupada','Pagada'];
+  const owners = ['Titular A','Titular B','Titular C','Titular D','Titular E','Titular F'];
+  const area = ring => { let a=0; for(let i=0;i<ring.length-1;i++) a += ring[i][0]*ring[i+1][1]-ring[i+1][0]*ring[i][1]; return Math.abs(a/2); };
+  const feats = []; let n = 0;
+  for(let j=0;j<4;j++) for(let i=0;i<7;i++){
+    n++;
+    const x = x0+i*w, y = y0+j*hh, d = () => (rnd()-0.5)*7;
+    const ring = [[x+d(),y+d()],[x+w+d(),y+d()],[x+w+d(),y+hh+d()],[x+d(),y+hh+d()]]; ring.push(ring[0].slice());
+    const sup = area(ring);
+    const aff = Math.round(sup*(0.08+rnd()*0.35));
+    feats.push({type:'Feature', geometry:tgeom({type:'Polygon',coordinates:[ring]},fn),
+      properties:{id:n, ref_catastral:'EJEMPLO-'+String(n).padStart(3,'0'), titular:owners[(i+j*3)%owners.length], estado:states[(i*2+j)%4], sup_total_m2:Math.round(sup), sup_afectada_m2:aff}});
+  }
+  const trace = [[x0-40,y0+60],[x0+120,y0+95],[x0+260,y0+80],[x0+380,y0+120],[x0+470,y0+110]];
+  const lineF = [{type:'Feature', geometry:tgeom({type:'LineString',coordinates:trace},fn), properties:{id:1,nombre:'Traza proyecto (ejemplo)',longitud_m:Math.round(trace.slice(1).reduce((t,p,k)=>t+Math.hypot(p[0]-trace[k][0],p[1]-trace[k][1]),0))}}];
+  state.sample = true;
+  const a = addLayer({name:'Parcelas (ejemplo)', features:feats, fields:['id','ref_catastral','titular','estado','sup_total_m2','sup_afectada_m2'], kind:'polígonos'});
+  const b = addLayer({name:'Traza (ejemplo)', features:lineF, fields:['id','nombre','longitud_m'], kind:'líneas'});
+  b.color = '#E4572E'; b.gj.setStyle(f=>styleFor(b,f));
+  setColorBy(a,'estado');
+  updateFileInfo(); fitAll([a,b]);
+}
+
+/* ---------- eventos ---------- */
+$('#openBtn').addEventListener('click', ()=>$('#file').click());
+$('#file').addEventListener('change', e=>{ const fs = [...e.target.files]; e.target.value=''; if(fs.length) handleFiles(fs); });
+document.addEventListener('dragover', e=>e.preventDefault());
+document.addEventListener('drop', e=>{ e.preventDefault(); if(e.dataTransfer && e.dataTransfer.files.length) handleFiles([...e.dataTransfer.files]); });
+$('#sh-close').addEventListener('click', ()=>{ if(state.mode==='info') deselect(true); closeSheet(); });
+document.addEventListener('keydown', e=>{ if(e.key==='Escape'){ if(M.active) toggleMeasure(false); else if(!$('#sheet').hidden){ if(state.mode==='info') deselect(true); closeSheet(); } } });
+document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click', ()=>{
+  const m = t.dataset.mode;
+  if(m==='gps'){ toggleGPS(); return; }
+  if(m==='measure'){ toggleMeasure(!M.active); return; }
+  if(M.active) toggleMeasure(false);
+  if(state.mode===m) closeSheet(); else openSheet(m);
+}));
+$('#m-undo').addEventListener('click', ()=>{ M.pts.pop(); updateMeasure(); });
+$('#m-clear').addEventListener('click', clearMeasure);
+$('#m-exit').addEventListener('click', ()=>toggleMeasure(false));
+map.on('click', e=>{
+  if(state.flag) return;
+  if(M.active){ addPoint(e.latlng); return; }
+  if(state.sel){ deselect(); }
+});
+
+window.addEventListener('beforeunload', e=>{ if(state.fileRecs.some(r=>r.edits>0)){ e.preventDefault(); e.returnValue=''; } });
+applyBase();
+loadSample();
+try{ if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{}); }catch(e){}
+})();
+</script>
+</body>
+</html>
