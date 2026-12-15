@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>Visor GPKG</title>
-<meta name="claude:search" content="Visor de mapas para abrir archivos GeoPackage (.gpkg) en el móvil. Se elige el archivo, se dibujan sus capas sobre un mapa, se toca un elemento para ver sus atributos y se puede buscar, colorear por campo, medir y ver la posición GPS. Parecido a QField o QGIS en modo lectura.">
+<meta name="claude:search" content="Visor de mapas para abrir archivos GeoPackage (.gpkg) en el móvil. Empieza vacío: se elige el archivo, se dibujan sus capas sobre un mapa, se toca un elemento para ver sus atributos y se puede buscar, colorear por campo, medir y ver la posición GPS. Parecido a QField o QGIS en modo lectura.">
 <meta name="theme-color" content="#0B6E8F">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -137,6 +137,12 @@ table.attr td.ro{color:var(--muted)}
 .leaflet-control-attribution{font-size:10px}
 .leaflet-bottom.leaflet-right{margin-bottom:calc(env(safe-area-inset-bottom) + 58px)}
 body.measuring .leaflet-container{cursor:crosshair}
+#empty-card{position:absolute;z-index:1050;left:50%;top:42%;transform:translate(-50%,-50%);width:min(86%,340px);box-sizing:border-box;text-align:center;
+  background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);padding:22px 20px;display:flex;flex-direction:column;align-items:center;gap:8px}
+#empty-card[hidden]{display:none}
+#empty-card svg{width:34px;height:34px;fill:none;stroke:var(--accent);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#empty-card h1{margin:0;font-size:19px}
+#empty-card p{margin:0 0 8px;color:var(--muted);font-size:14px}
 </style>
 <div id="measure" hidden>
   <div class="vals"><div><small>Longitud</small><b id="m-len">0 m</b></div><div><small>Superficie (cerrando)</small><b id="m-area">—</b></div></div>
@@ -146,6 +152,12 @@ body.measuring .leaflet-container{cursor:crosshair}
     <button class="btn small" id="m-clear" type="button">Borrar</button>
     <button class="btn small" id="m-exit" type="button">Salir</button>
   </div>
+</div>
+<div id="empty-card">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z"/><path d="M9 4v14m6-12v14"/></svg>
+  <h1>Visor GPKG</h1>
+  <p>Abre un archivo GeoPackage para ver sus capas. En el iPhone puedes elegirlo en Archivos, dentro de OneDrive.</p>
+  <button class="btn primary" id="emptyOpen" type="button">Abrir GPKG</button>
 </div>
 <div id="toast" hidden role="status"></div>
 
@@ -359,6 +371,7 @@ function fitAll(layers){
 }
 function updateFileInfo(){
   const n = state.layers.length, feats = state.layers.reduce((s,l)=>s+l.features.length,0);
+  $('#empty-card').hidden = n>0;
   const pend = state.fileRecs.reduce((t,r)=>t+r.edits,0);
   $('#fi-title').textContent = state.sample ? 'Datos de ejemplo' : (state.fileRecs.length ? state.fileRecs.map(r=>r.name).join(', ') : 'Visor GPKG');
   $('#fi-sub').textContent = n ? `${n} ${n===1?'capa':'capas'} · ${fmtInt(feats)} elementos` + (pend ? ` · ${pend} sin exportar` : '') : 'Abre un archivo .gpkg';
@@ -735,6 +748,7 @@ function loadSample(){
 
 /* ---------- eventos ---------- */
 $('#openBtn').addEventListener('click', ()=>$('#file').click());
+$('#emptyOpen').addEventListener('click', ()=>$('#file').click());
 $('#file').addEventListener('change', e=>{ const fs = [...e.target.files]; e.target.value=''; if(fs.length) handleFiles(fs); });
 document.addEventListener('dragover', e=>e.preventDefault());
 document.addEventListener('drop', e=>{ e.preventDefault(); if(e.dataTransfer && e.dataTransfer.files.length) handleFiles([...e.dataTransfer.files]); });
@@ -758,7 +772,7 @@ map.on('click', e=>{
 
 window.addEventListener('beforeunload', e=>{ if(state.fileRecs.some(r=>r.edits>0)){ e.preventDefault(); e.returnValue=''; } });
 applyBase();
-loadSample();
+updateFileInfo();
 try{ if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{}); }catch(e){}
 })();
 </script>
